@@ -112,7 +112,7 @@ async function importGamesFromIGDB() {
       fields name, summary, first_release_date, cover.url,
              platforms.name, genres.name, themes.name, language_supports.language.name;
       sort total_rating desc;
-      limit 10;
+      limit 500;
     `;
 
     const response = await axios.post('https://api.igdb.com/v4/games', igdbQuery, {
