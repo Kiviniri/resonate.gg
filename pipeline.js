@@ -109,7 +109,7 @@ async function importGamesFromIGDB() {
 
     console.log('🎮 Pobieranie gier z IGDB API...');
     const igdbQuery = `
-      fields name, summary, first_release_date, cover.url,
+      fields name, summary, first_release_date, cover.url, total_rating, total_rating_count,
              platforms.name, genres.name, themes.name, language_supports.language.name;
       sort total_rating desc;
       limit 500;
@@ -132,7 +132,8 @@ async function importGamesFromIGDB() {
       const externalId = game.id.toString();
       const title = game.name;
       const description = game.summary || null;
-
+      const totalRating = game.total_rating || 0;
+      const totalRatingCount = game.total_rating_count || 0;
       const releaseDate = game.first_release_date
         ? new Date(game.first_release_date * 1000).toISOString().split('T')[0]
         : null;
@@ -143,15 +144,17 @@ async function importGamesFromIGDB() {
       }
 
       const gameRes = await client.query(
-        `INSERT INTO games (external_id, title, description, release_date, cover_url)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO games (external_id, title, description, release_date, cover_url, total_rating, total_rating_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (external_id) DO UPDATE
          SET title = EXCLUDED.title,
              description = EXCLUDED.description,
              release_date = EXCLUDED.release_date,
-             cover_url = EXCLUDED.cover_url
+             cover_url = EXCLUDED.cover_url,
+             total_rating = EXCLUDED.total_rating,
+             total_rating_count = EXCLUDED.total_rating_count
          RETURNING id`,
-        [externalId, title, description, releaseDate, coverUrl]
+        [externalId, title, description, releaseDate, coverUrl, totalRating, totalRatingCount]
       );
 
       const gameId = gameRes.rows[0].id;
