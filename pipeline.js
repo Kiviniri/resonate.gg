@@ -19,12 +19,7 @@ const ALLOWED_TAGS = [
 
 function normalizeTag(tagName) {
   const lower = tagName.toLowerCase();
-  for (const allowed of ALLOWED_TAGS) {
-    if (lower.includes(allowed)) {
-      return allowed;
-    }
-  }
-  return null;
+  return lower;
 }
 
 async function getTwitchAccessToken() {
