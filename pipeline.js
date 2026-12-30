@@ -18,8 +18,7 @@ const ALLOWED_TAGS = [
 ];
 
 function normalizeTag(tagName) {
-  const lower = tagName.toLowerCase();
-  return lower;
+  return tagName.trim().toLowerCase();
 }
 
 async function getTwitchAccessToken() {
@@ -61,6 +60,28 @@ const linkers = {
       [gameId, id]
     );
   },
+  themes: async (client, gameId, name) => {
+    const id = await upsertDict(
+      client,
+      'INSERT INTO themes (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id',
+      [name]
+    );
+    await client.query(
+      'INSERT INTO game_themes (game_id, theme_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [gameId, id]
+    );
+  },
+  keywords: async (client, gameId, name) => {
+    const id = await upsertDict(
+      client,
+      'INSERT INTO keywords (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id',
+      [name]
+    );
+    await client.query(
+      'INSERT INTO game_keywords (game_id, keyword_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [gameId, id]
+    );
+  },
   languages: async (client, gameId, name) => {
     const id = await upsertDict(
       client,
@@ -72,12 +93,12 @@ const linkers = {
       [gameId, id]
     );
   },
-  tags: async (client, gameId, name) => {
+  tags: async (client, gameId, name, category = 'genre') => {
     const id = await upsertDict(
       client,
-      `INSERT INTO tags (name, category) VALUES ($1, 'genre')
+      `INSERT INTO tags (name, category) VALUES ($1, $2)
        ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
-      [name]
+      [name, category]
     );
     await client.query(
       'INSERT INTO game_tags (game_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
@@ -86,12 +107,12 @@ const linkers = {
   }
 };
 
-async function linkGameRelation(client, relationKey, gameId, names) {
+async function linkGameRelation(client, relationKey, gameId, names, extraArg) {
   const link = linkers[relationKey];
   if (!link) throw new Error(`Nieznana relacja: ${relationKey}`);
 
-  for (const name of new Set((names || []).filter(Boolean))) {
-    await link(client, gameId, name);
+  for (const name of new Set((names || []).map(n => (typeof n === 'string' ? n.trim() : n)).filter(Boolean))) {
+    await link(client, gameId, name, extraArg);
   }
 }
 
@@ -105,7 +126,7 @@ async function importGamesFromIGDB() {
     console.log('🎮 Pobieranie gier z IGDB API...');
     const igdbQuery = `
       fields name, summary, first_release_date, cover.url, total_rating, total_rating_count,
-             platforms.name, genres.name, themes.name, language_supports.language.name;
+             platforms.name, genres.name, themes.name, keywords.name, language_supports.language.name;
       sort total_rating desc;
       limit 500;
     `;
@@ -154,56 +175,50 @@ async function importGamesFromIGDB() {
 
       const gameId = gameRes.rows[0].id;
 
-      // 1. Platformy -> platforms + game_platforms
-      const platformNames = (game.platforms || []).map(p => p.name);
-      await linkGameRelation(
-        client,
-        "platforms",
-        gameId,
-        platformNames
-      );
+      // 1. Platformy
+      await linkGameRelation(client, 'platforms', gameId, (game.platforms || []).map(p => p.name));
 
-      // 2. Gatunki -> genres + game_genres
+      // 2. Gatunki
       const genreNames = (game.genres || []).map(g => g.name);
-      await linkGameRelation(
-        client,
-        "genres",
-        gameId,
-        genreNames
-      );
+      await linkGameRelation(client, 'genres', gameId, genreNames);
 
-      // 3. Języki -> languages + game_languages
+      // 3. Motywy (themes)
+      const themeNames = (game.themes || []).map(t => t.name);
+      await linkGameRelation(client, 'themes', gameId, themeNames);
+
+      // 4. Słowa kluczowe (keywords)
+      const keywordNames = (game.keywords || []).map(k => k.name);
+      await linkGameRelation(client, 'keywords', gameId, keywordNames);
+
+      // 5. Języki
       const languageNames = (game.language_supports || [])
         .map(ls => ls.language && ls.language.name);
-      await linkGameRelation(
-        client,
-        "languages",
-        gameId,
-        languageNames
-      );
+      await linkGameRelation(client, 'languages', gameId, languageNames);
 
-      // 4. Znormalizowane tagi do rekomendacji -> tags + game_tags
-      const rawTagSources = [...(game.genres || []), ...(game.themes || [])];
-      const normalizedTags = new Set();
+      // 6. Znormalizowane tagi do rekomendacji (ograniczone do ALLOWED_TAGS, jeśli chcesz filtrować)
+      const rawTagSources = [
+        ...(game.genres || []).map(x => ({ name: x?.name, category: 'genre' })),
+        ...(game.themes || []).map(x => ({ name: x?.name, category: 'theme' })),
+        ...(game.keywords || []).map(x => ({ name: x?.name, category: 'keyword' }))
+      ];
 
+      const tagsByName = new Map();
       for (const item of rawTagSources) {
-        if (!item || !item.name) continue;
+        if (!item?.name) continue;
         const normalized = normalizeTag(item.name);
-        if (normalized) {
-          normalizedTags.add(normalized);
+        if (!ALLOWED_TAGS.includes(normalized)) continue; // usuń tę linię, jeśli chcesz zapisywać wszystkie
+        if (!tagsByName.has(normalized)) {
+          tagsByName.set(normalized, item.category);
         }
       }
 
-      await linkGameRelation(
-        client,
-        "tags",
-        gameId,
-        Array.from(normalizedTags),
-      );
+      for (const [tagName, category] of tagsByName.entries()) {
+        await linkGameRelation(client, 'tags', gameId, [tagName], category);
+      }
     }
 
     await client.query('COMMIT');
-    console.log('✅ Sukces! Dane gier oraz relacje (platformy, gatunki, języki, tagi) zostały zaktualizowane.');
+    console.log('✅ Sukces! Dane gier oraz relacje (platformy, gatunki, motywy, słowa kluczowe, języki, tagi) zostały zaktualizowane.');
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('❌ Błąd podczas synchronizacji z IGDB:', error.response?.data || error.message);
